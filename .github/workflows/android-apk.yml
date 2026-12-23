@@ -1,0 +1,59 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "app/**"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Scaffold Android platform folder
+        working-directory: ${{ runner.temp }}
+        run: |
+          flutter create --platforms=android --org com.playtimeguard --project-name playtime_guard pg_android
+          cp -R pg_android/android "$GITHUB_WORKSPACE/app/android"
+          cp pg_android/.metadata "$GITHUB_WORKSPACE/app/.metadata"
+
+      - name: Patch Android manifest (Internet + cleartext HTTP)
+        run: python3 tools/prepare_android.py
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze (errors only)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: playtime-guard-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

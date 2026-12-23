@@ -1,0 +1,14 @@
+# Build outputs and packaging staging
+build/
+app/build/
+app/dist/
+app/.deps/
+
+# Editor / OS / temporary files
+.DS_Store
+*.swp
+*.swo
+*~
+.state-guard/
+__pycache__/
+*.pyc

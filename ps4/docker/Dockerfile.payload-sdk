@@ -1,0 +1,31 @@
+# Playtime Guard for PS4 - Self-contained PS4 payload SDK build image.
+# Built directly from upstream https://github.com/ps4-payload-dev/sdk
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+FROM debian:trixie-slim
+
+ARG PS4_SDK_URL=https://github.com/ps4-payload-dev/sdk/releases/latest/download/ps4-payload-sdk.zip
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PS4_PAYLOAD_SDK=/opt/ps4-payload-sdk \
+    LLVM_CONFIG=/usr/bin/llvm-config-19
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        clang-19 \
+        curl \
+        lld-19 \
+        llvm-19 \
+        make \
+        pkg-config \
+        python3 \
+        socat \
+        unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL "${PS4_SDK_URL}" -o /tmp/ps4-payload-sdk.zip \
+    && unzip -q -d /opt /tmp/ps4-payload-sdk.zip \
+    && rm -f /tmp/ps4-payload-sdk.zip
+
+WORKDIR /work
+ENTRYPOINT ["make"]

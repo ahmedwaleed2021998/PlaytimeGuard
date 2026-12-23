@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+server/data/
+server_test_out.txt
+
+# Local runtime state
+.state-guard/
+
+# PS4 build outputs
+dist/
+ps4/build/
+ps4/app/build/
+ps4/app/dist/
+ps4/app/.deps/
+
+# Flutter / Android build outputs (android/ is generated in CI)
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/android/
+app/.metadata
+
+# Editors / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store

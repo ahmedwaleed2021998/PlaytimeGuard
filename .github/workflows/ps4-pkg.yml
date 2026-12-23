@@ -1,0 +1,48 @@
+name: Build PS4 PKG
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ps4/**"
+      - ".github/workflows/ps4-pkg.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache OpenOrbis toolchain and test deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ps4/app/.deps/orbis
+            ps4/app/.deps/test
+          key: ps4-app-deps-${{ hashFiles('ps4/app/tools/setup-orbis-toolchain.sh', 'ps4/app/tools/setup-test-dependencies.sh') }}
+
+      - name: Build Docker images
+        run: make -C ps4 docker-images
+
+      - name: Bootstrap toolchain and test dependencies
+        run: make -C ps4 bootstrap-deps
+
+      - name: Run tests
+        run: make -C ps4 test
+
+      - name: Build payload
+        run: make -C ps4 payload
+
+      - name: Build PKG
+        run: make -C ps4 pkg
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: playtime-guard-pkg
+          path: ps4/build/PlaytimeGuard-PS4.pkg
+          if-no-files-found: error
