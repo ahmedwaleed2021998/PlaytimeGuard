@@ -40,6 +40,15 @@ jobs:
       - name: Build PKG
         run: make -C ps4 pkg
 
+      - name: Dump toolchain build logs on failure
+        if: failure()
+        run: |
+          for f in ps4/app/.deps/orbis/gotools/*.build.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f ====="
+            cat "$f"
+          done
+
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
         with:
