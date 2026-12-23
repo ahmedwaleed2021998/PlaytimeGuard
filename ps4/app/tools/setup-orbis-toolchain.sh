@@ -131,8 +131,14 @@ if [[ ! -x $gobuild/bin/create-fself || ! -x $gobuild/bin/create-gp4 ||
     build_go_tool readoelf "$readoelf_commit" cmd/readoelf
 fi
 
-# The SDK archive's floating musl/stub revisions cannot be recovered. Assemble
-# the active target runtime from pinned sources and the byte-matched LLVM v1.2
-# release. The original SDK cache remains available as recovery evidence.
-runtime=$(python3 "$root/tools/setup-orbis-runtime.py" --base-toolchain "$toolchain")
-printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$runtime" "$toolchain/pkgtool"
+# The standard toolchain release already ships the target libraries, import
+# stubs and application-local PRX modules that build.sh packages; prefer it
+# directly. The source-traced runtime assembly (setup-orbis-runtime.py) only
+# runs when the release is missing those modules, since it needs pinned
+# lock/imports manifests that are not part of this repository.
+if [[ -f $toolchain/sce_module/libc.prx && -f $toolchain/sce_module/libSceFios2.prx ]]; then
+    printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$toolchain" "$toolchain/pkgtool"
+else
+    runtime=$(python3 "$root/tools/setup-orbis-runtime.py" --base-toolchain "$toolchain")
+    printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$runtime" "$toolchain/pkgtool"
+fi

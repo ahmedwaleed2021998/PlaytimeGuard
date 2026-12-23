@@ -31,6 +31,22 @@ jobs:
       - name: Bootstrap toolchain and test dependencies
         run: make -C ps4 bootstrap-deps
 
+      - name: Inspect toolchain inputs used by build.sh
+        run: |
+          T=ps4/app/.deps/orbis/toolchain
+          for f in link.x lib/crt1.o lib/crti.o lib/crtn.o lib/libc.a lib/libc++.a \
+                   lib/libc++abi.a lib/libunwind.a lib/libm.a lib/libpthread.a \
+                   lib/libclang_rt.builtins-x86_64.a lib/libkernel.so \
+                   lib/libSceMsgDialog.so lib/libSceCommonDialog.so \
+                   sce_module/libc.prx sce_module/libSceFios2.prx \
+                   include/c++/v1 include/EGL/egl.h pkgtool/PkgTool.Core.dll; do
+            if [ -e "$T/$f" ]; then echo "OK   $f"; else echo "MISS $f"; fi
+          done
+          echo "--- lib/ contents:"
+          ls "$T/lib" | head -100
+          echo "--- root contents:"
+          ls "$T"
+
       - name: Run tests
         run: make -C ps4 test
 
