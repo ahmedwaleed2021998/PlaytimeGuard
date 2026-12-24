@@ -116,6 +116,15 @@ def patch_gradle() -> None:
     kotlin_dsl = gradle.suffix == ".kts"
 
     if kotlin_dsl:
+        new_text, count = re.subn(
+            r"compileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)",
+            "compileSdk = 37",
+            text,
+            count=1,
+        )
+        if count != 1:
+            raise SystemExit("Could not find compileSdk line in build.gradle.kts")
+        text = new_text
         if "isCoreLibraryDesugaringEnabled" not in text:
             new_text, count = re.subn(
                 r"(compileOptions\s*\{)",
@@ -152,7 +161,7 @@ def patch_gradle() -> None:
                 + "}\n"
             )
     gradle.write_text(text, encoding="utf-8")
-    print(f"Patched {gradle} (core library desugaring)")
+    print(f"Patched {gradle} (compileSdk 37 + core library desugaring)")
 
 
 def main() -> int:

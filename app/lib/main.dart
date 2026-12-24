@@ -465,7 +465,9 @@ Future<String> saveAndShare({
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/$filename');
     await file.writeAsString(content);
-    await Share.shareXFiles([XFile(file.path)], text: shareText);
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: shareText),
+    );
     return 'shared';
   } catch (_) {
     try {
@@ -560,7 +562,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
       }
       final ok = await _auth.authenticate(
         localizedReason: 'افتح Playtime Guard بالبصمة أو قفل الشاشة',
-        options: const AuthenticationOptions(stickyAuth: true),
+        persistAcrossBackgrounding: true,
       );
       if (!mounted) return;
       if (ok) {

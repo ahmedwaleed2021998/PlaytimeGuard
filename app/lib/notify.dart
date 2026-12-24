@@ -17,9 +17,14 @@ class NotifyService {
     if (_ready) return;
     try {
       tzdata.initializeTimeZones();
+      try {
+        // The server schedules everything in Cairo time; match it so the
+        // scheduled wall-clock time lands on the same moment on the phone.
+        tz.setLocalLocation(tz.getLocation('Africa/Cairo'));
+      } catch (_) {}
       const android = AndroidInitializationSettings('@mipmap/ic_launcher');
       const settings = InitializationSettings(android: android);
-      await _plugin.initialize(settings);
+      await _plugin.initialize(settings: settings);
       try {
         final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
@@ -50,10 +55,10 @@ class NotifyService {
     if (!enabled || !_ready) return;
     try {
       await _plugin.show(
-        id,
-        title,
-        body,
-        _details('pg_events', 'تنبيهات فورية'),
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: _details('pg_events', 'تنبيهات فورية'),
       );
     } catch (_) {}
   }
@@ -68,14 +73,12 @@ class NotifyService {
     if (!when.isAfter(DateTime.now())) return;
     try {
       await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        tz.TZDateTime.from(when, tz.local),
-        _details('pg_sessions', 'مواعيد الجلسات'),
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: tz.TZDateTime.from(when, tz.local),
+        notificationDetails: _details('pg_sessions', 'مواعيد الجلسات'),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
       );
     } catch (_) {}
   }
@@ -83,7 +86,7 @@ class NotifyService {
   Future<void> cancel(int id) async {
     if (!_ready) return;
     try {
-      await _plugin.cancel(id);
+      await _plugin.cancel(id: id);
     } catch (_) {}
   }
 }
