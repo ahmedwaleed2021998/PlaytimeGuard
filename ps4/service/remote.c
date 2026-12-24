@@ -569,6 +569,11 @@ static void execute_command(GuardRemote *r, const cJSON *cmd, int64_t now_ms,
         res->ok = (rc == 200);
         if (!res->ok) snprintf(res->err, sizeof res->err, "%s", err[0] ? err : "cancel failed");
         guard_trace("remote: cancel rc=%d %s", rc, res->ok ? "ok" : res->err);
+    } else if (strcmp(type, "close_game") == 0) {
+        int rc = guard_engine_close_game(r->engine, err, sizeof err);
+        res->ok = (rc == 200);
+        if (!res->ok) snprintf(res->err, sizeof res->err, "%s", err[0] ? err : "close game failed");
+        guard_trace("remote: close_game rc=%d %s", rc, res->ok ? "ok" : res->err);
     } else if (strcmp(type, "message") == 0) {
         const char *text = json_str(cmd, "text");
         if (!text || !*text) {

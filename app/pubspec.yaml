@@ -1,7 +1,7 @@
 name: playtime_guard
 description: "Playtime Guard - remote control and time limits for jailbroken PS4 consoles."
 publish_to: "none"
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -13,6 +13,11 @@ dependencies:
     sdk: flutter
   http: ^1.2.2
   shared_preferences: ^2.3.2
+  flutter_local_notifications: ^17.2.4
+  timezone: ^0.9.4
+  local_auth: ^2.3.0
+  share_plus: ^7.2.2
+  path_provider: ^2.1.4
 
 dev_dependencies:
   flutter_lints: ^4.0.0

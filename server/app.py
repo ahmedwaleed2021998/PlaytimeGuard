@@ -13,7 +13,9 @@ Playtime Guard - Server
     DB_PATH=...          مسار قاعدة البيانات
     ADMIN_PIN=1234       الرقم السري الافتراضي أول مرة فقط
 """
+import csv
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -24,7 +26,7 @@ from datetime import datetime, timedelta
 from functools import wraps
 from zoneinfo import ZoneInfo
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 
 # ----------------------------------------------------------------------------
 # الإعدادات
@@ -98,6 +100,7 @@ def init_db():
                 id                INTEGER PRIMARY KEY AUTOINCREMENT,
                 device_id         INTEGER NOT NULL REFERENCES devices(id),
                 customer_name     TEXT NOT NULL DEFAULT '',
+                customer_phone    TEXT NOT NULL DEFAULT '',
                 kind              TEXT NOT NULL DEFAULT 'fixed',
                 duration_min      INTEGER NOT NULL,
                 start_at          REAL NOT NULL,
@@ -136,6 +139,14 @@ def init_db():
             );
             """
         )
+        # Migration for databases created before customer phones were stored.
+        session_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "customer_phone" not in session_cols:
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN customer_phone TEXT NOT NULL DEFAULT ''"
+            )
         defaults = {
             "hourly_rate": "10",
             "currency": "ج.م",
@@ -201,6 +212,10 @@ def cairo_month_start(ts=None) -> float:
 
 def cairo_date_str(ts: float) -> str:
     return datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d")
+
+
+def cairo_datetime_str(ts: float) -> str:
+    return datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M")
 
 
 def settings_dict(conn):
@@ -308,6 +323,7 @@ def session_dict(row, now=None):
         "id": row["id"],
         "device_id": row["device_id"],
         "customer_name": row["customer_name"],
+        "customer_phone": row["customer_phone"] if "customer_phone" in row.keys() else "",
         "kind": row["kind"],
         "duration_min": row["duration_min"],
         "start_at": row["start_at"],
@@ -343,6 +359,22 @@ def device_dict(conn, row, now):
             st = {}
     except Exception:
         st = {}
+    last = conn.execute(
+        "SELECT duration_min, start_at, end_at, customer_name, customer_phone "
+        "FROM sessions WHERE device_id=? AND status='finished' "
+        "ORDER BY stopped_at DESC, id DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    last_session = None
+    if last is not None:
+        minutes = last["duration_min"]
+        if last["end_at"] and last["start_at"]:
+            minutes = max(1, int(round((float(last["end_at"]) - float(last["start_at"])) / 60.0)))
+        last_session = {
+            "duration_min": minutes,
+            "customer_name": last["customer_name"] or "",
+            "customer_phone": last["customer_phone"] or "",
+        }
     return {
         "id": row["id"],
         "name": row["name"],
@@ -359,6 +391,7 @@ def device_dict(conn, row, now):
         "last_error": st.get("lastError", "") or "",
         "autorun_enabled": bool(st.get("autorunEnabled", False)),
         "session": session_dict(sess, now),
+        "last_session": last_session,
     }
 
 
@@ -515,16 +548,38 @@ def admin_overview():
 
     def sum_revenue(since):
         r = g.db.execute(
-            "SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS cnt "
+            "SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS cnt, "
+            "COALESCE(SUM(COALESCE(minutes_used, 0)),0) AS mins "
             "FROM sessions WHERE status='finished' AND stopped_at >= ? "
             "AND stopped_at < ?",
             (since, tomorrow),
         ).fetchone()
-        return round(float(r["total"] or 0), 2), int(r["cnt"] or 0)
+        return (
+            round(float(r["total"] or 0), 2),
+            int(r["cnt"] or 0),
+            round(float(r["mins"] or 0), 1),
+        )
 
-    today_total, today_count = sum_revenue(today_start)
-    week_total, week_count = sum_revenue(week_start)
-    month_total, month_count = sum_revenue(month_start)
+    today_total, today_count, today_minutes = sum_revenue(today_start)
+    week_total, week_count, week_minutes = sum_revenue(week_start)
+    month_total, month_count, month_minutes = sum_revenue(month_start)
+
+    recent_rows = g.db.execute(
+        "SELECT customer_name, customer_phone FROM sessions "
+        "WHERE customer_name != '' ORDER BY id DESC LIMIT 60"
+    ).fetchall()
+    recent_customers = []
+    seen_customers = set()
+    for r in recent_rows:
+        cname = (r["customer_name"] or "").strip()
+        if not cname or cname in seen_customers:
+            continue
+        seen_customers.add(cname)
+        recent_customers.append(
+            {"name": cname, "phone": (r["customer_phone"] or "").strip()}
+        )
+        if len(recent_customers) >= 10:
+            break
 
     active_amount = 0.0
     active_count = 0
@@ -539,13 +594,17 @@ def admin_overview():
             "server_time": now,
             "settings": settings_dict(g.db),
             "devices": devices,
+            "recent_customers": recent_customers,
             "totals": {
                 "today": today_total,
                 "today_sessions": today_count,
+                "today_minutes": today_minutes,
                 "week": week_total,
                 "week_sessions": week_count,
+                "week_minutes": week_minutes,
                 "month": month_total,
                 "month_sessions": month_count,
+                "month_minutes": month_minutes,
                 "active_amount": round(active_amount, 2),
                 "active_count": active_count,
                 "online_devices": sum(1 for d in devices if d["online"]),
@@ -567,6 +626,7 @@ def start_session():
     except (TypeError, ValueError):
         return error("جهاز غير معروف")
     customer_name = str(data.get("customer_name", "") or "").strip()[:60]
+    customer_phone = str(data.get("customer_phone", "") or "").strip()[:30]
     try:
         duration_min = int(data.get("duration_min"))
     except (TypeError, ValueError):
@@ -591,9 +651,9 @@ def start_session():
     amount = round(duration_min / 60.0 * rate, 2)
 
     cur = g.db.execute(
-        "INSERT INTO sessions(device_id, customer_name, kind, duration_min, "
-        "start_at, end_at, rate, amount, status) VALUES(?,?, 'fixed', ?,?,?,?,?, 'active')",
-        (device_id, customer_name, duration_min, now, end_at, rate, amount),
+        "INSERT INTO sessions(device_id, customer_name, customer_phone, kind, duration_min, "
+        "start_at, end_at, rate, amount, status) VALUES(?,?,?,'fixed',?,?,?,?,?, 'active')",
+        (device_id, customer_name, customer_phone, duration_min, now, end_at, rate, amount),
     )
     sid = cur.lastrowid
     cmd_id = queue_command(g.db, device_id, "start", {"minutes": duration_min})
@@ -737,6 +797,8 @@ def device_command(did):
         if not text:
             return error("اكتب نص الرسالة")
         queue_command(g.db, did, "message", {"text": text})
+    elif ctype == "close_game":
+        queue_command(g.db, did, "close_game", {})
     elif ctype == "action":
         action = str(data.get("action", "") or "").strip()
         if action not in VALID_POWER_ACTIONS:
@@ -751,6 +813,65 @@ def device_command(did):
 # ----------------------------------------------------------------------------
 # الإحصائيات والسجل
 # ----------------------------------------------------------------------------
+def _session_filter_clause(args):
+    """Shared WHERE builder for the history list and the CSV export."""
+    where = ["s.status='finished'"]
+    params = []
+    date_str = args.get("date")
+    if date_str:
+        try:
+            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=TZ)
+        except (TypeError, ValueError):
+            return None, None, "صيغة التاريخ لازم تكون YYYY-MM-DD"
+        start = dt.timestamp()
+        where.append("s.stopped_at >= ? AND s.stopped_at < ?")
+        params.extend([start, start + 86400])
+    from_str = args.get("from")
+    if from_str:
+        try:
+            dt = datetime.strptime(from_str, "%Y-%m-%d").replace(tzinfo=TZ)
+        except (TypeError, ValueError):
+            return None, None, "صيغة تاريخ البداية لازم تكون YYYY-MM-DD"
+        where.append("s.stopped_at >= ?")
+        params.append(dt.timestamp())
+    to_str = args.get("to")
+    if to_str:
+        try:
+            dt = datetime.strptime(to_str, "%Y-%m-%d").replace(tzinfo=TZ)
+        except (TypeError, ValueError):
+            return None, None, "صيغة تاريخ النهاية لازم تكون YYYY-MM-DD"
+        where.append("s.stopped_at < ?")
+        params.append(dt.timestamp() + 86400)
+    q = str(args.get("q", "") or "").strip()[:60]
+    if q:
+        like = "%" + q + "%"
+        where.append("(s.customer_name LIKE ? OR s.customer_phone LIKE ? OR d.name LIKE ?)")
+        params.extend([like, like, like])
+    device_id = args.get("device_id")
+    if device_id:
+        try:
+            did = int(device_id)
+        except (TypeError, ValueError):
+            return None, None, "رقم الجهاز غير صحيح"
+        where.append("s.device_id = ?")
+        params.append(did)
+    return " AND ".join(where), params, None
+
+
+def _query_sessions(conn, args, limit):
+    clause, params, err = _session_filter_clause(args)
+    if err:
+        return None, err
+    rows = conn.execute(
+        "SELECT s.*, d.name AS device_name FROM sessions s "
+        "JOIN devices d ON d.id = s.device_id WHERE "
+        + clause
+        + " ORDER BY s.stopped_at DESC, s.id DESC LIMIT ?",
+        tuple(params) + (limit,),
+    ).fetchall()
+    return rows, None
+
+
 @app.get("/api/admin/stats")
 @admin_required
 def admin_stats():
@@ -766,28 +887,67 @@ def admin_stats():
     end_ts = today_start + 86400
 
     keys = [cairo_date_str(first_day + i * 86400) for i in range(days)]
-    buckets = {k: {"date": k, "revenue": 0.0, "sessions": 0} for k in keys}
+    buckets = {
+        k: {"date": k, "revenue": 0.0, "sessions": 0, "minutes": 0.0}
+        for k in keys
+    }
+    peak_hours = [0] * 24
 
     rows = g.db.execute(
-        "SELECT amount, stopped_at FROM sessions WHERE status='finished' "
-        "AND stopped_at >= ? AND stopped_at < ?",
+        "SELECT customer_name, amount, start_at, stopped_at, minutes_used, duration_min "
+        "FROM sessions WHERE status='finished' AND stopped_at >= ? AND stopped_at < ?",
         (first_day, end_ts),
     ).fetchall()
     total_rev = 0.0
     total_sessions = 0
+    total_minutes = 0.0
+    customers_map = {}
     for r in rows:
+        amount = float(r["amount"] or 0)
+        minutes = float(
+            r["minutes_used"] if r["minutes_used"] is not None else (r["duration_min"] or 0)
+        )
         key = cairo_date_str(r["stopped_at"])
         if key in buckets:
-            buckets[key]["revenue"] += float(r["amount"] or 0)
+            buckets[key]["revenue"] += amount
             buckets[key]["sessions"] += 1
-        total_rev += float(r["amount"] or 0)
+            buckets[key]["minutes"] += minutes
+        total_rev += amount
         total_sessions += 1
-    daily = []
-    for k in keys:
-        b = buckets[k]
-        daily.append(
-            {"date": k, "revenue": round(b["revenue"], 2), "sessions": b["sessions"]}
-        )
+        total_minutes += minutes
+        hour = datetime.fromtimestamp(float(r["start_at"]), TZ).hour
+        if 0 <= hour < 24:
+            peak_hours[hour] += 1
+        cname = (r["customer_name"] or "").strip()
+        if cname:
+            c = customers_map.setdefault(
+                cname, {"name": cname, "sessions": 0, "revenue": 0.0, "minutes": 0.0}
+            )
+            c["sessions"] += 1
+            c["revenue"] += amount
+            c["minutes"] += minutes
+
+    daily = [
+        {
+            "date": k,
+            "revenue": round(buckets[k]["revenue"], 2),
+            "sessions": buckets[k]["sessions"],
+            "minutes": round(buckets[k]["minutes"], 1),
+        }
+        for k in keys
+    ]
+
+    by_customer = [
+        {
+            "name": c["name"],
+            "sessions": c["sessions"],
+            "revenue": round(c["revenue"], 2),
+            "minutes": round(c["minutes"], 1),
+        }
+        for c in sorted(
+            customers_map.values(), key=lambda x: (-x["revenue"], -x["sessions"])
+        )[:8]
+    ]
 
     by_dev = g.db.execute(
         "SELECT d.id AS device_id, d.name AS device_name, "
@@ -813,9 +973,12 @@ def admin_stats():
             "days": days,
             "daily": daily,
             "by_device": by_device,
+            "by_customer": by_customer,
+            "peak_hours": peak_hours,
             "totals": {
                 "revenue": round(total_rev, 2),
                 "sessions": total_sessions,
+                "minutes": round(total_minutes, 1),
             },
         }
     )
@@ -830,34 +993,169 @@ def admin_sessions():
         limit = 60
     limit = max(1, min(limit, 300))
     auto_finish_expired(g.db)
-
-    where = ["s.status='finished'"]
-    params = []
-    date_str = request.args.get("date")
-    if date_str:
-        try:
-            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=TZ)
-        except ValueError:
-            return error("صيغة التاريخ لازم تكون YYYY-MM-DD")
-        start = dt.timestamp()
-        end = start + 86400
-        where.append("s.stopped_at >= ? AND s.stopped_at < ?")
-        params.extend([start, end])
-    params.append(limit)
-    rows = g.db.execute(
-        "SELECT s.*, d.name AS device_name FROM sessions s "
-        "JOIN devices d ON d.id = s.device_id WHERE "
-        + " AND ".join(where)
-        + " ORDER BY s.stopped_at DESC LIMIT ?",
-        tuple(params),
-    ).fetchall()
-    out = []
     now = time.time()
+    rows, err = _query_sessions(g.db, request.args, limit)
+    if err:
+        return error(err)
+    out = []
     for r in rows:
         item = session_dict(r, now)
         item["device_name"] = r["device_name"]
         out.append(item)
     return jsonify({"server_time": now, "sessions": out})
+
+
+@app.get("/api/admin/sessions.csv")
+@admin_required
+def admin_sessions_csv():
+    auto_finish_expired(g.db)
+    rows, err = _query_sessions(g.db, request.args, 5000)
+    if err:
+        return error(err)
+    currency = get_setting(g.db, "currency", "ج.م")
+    out = io.StringIO()
+    out.write("\ufeff")  # BOM so Excel opens the Arabic text correctly
+    writer = csv.writer(out)
+    writer.writerow(
+        [
+            "رقم الجلسة",
+            "التاريخ",
+            "الجهاز",
+            "العميل",
+            "رقم الهاتف",
+            "المدة الأصلية (دقيقة)",
+            "الوقت المستخدم (دقيقة)",
+            "سعر الساعة",
+            "المبلغ",
+            "العملة",
+            "الحالة",
+        ]
+    )
+    for r in rows:
+        writer.writerow(
+            [
+                r["id"],
+                cairo_datetime_str(r["stopped_at"]),
+                r["device_name"],
+                r["customer_name"],
+                r["customer_phone"] or "",
+                r["duration_min"],
+                round(float(r["minutes_used"] or 0), 2),
+                r["rate"],
+                round(float(r["amount"] or 0), 2),
+                currency,
+                "منتهية" if r["status"] == "finished" else r["status"],
+            ]
+        )
+    stamp = datetime.now(TZ).strftime("%Y%m%d-%H%M")
+    return Response(
+        out.getvalue(),
+        content_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": "attachment; filename=playtime-sessions-%s.csv" % stamp
+        },
+    )
+
+
+@app.get("/api/admin/customers")
+@admin_required
+def admin_customers():
+    auto_finish_expired(g.db)
+    now = time.time()
+    q = str(request.args.get("q", "") or "").strip().lower()
+    rows = g.db.execute(
+        "SELECT s.customer_name, s.customer_phone, s.amount, s.status, s.start_at, "
+        "s.minutes_used, s.duration_min, s.device_id, d.name AS device_name "
+        "FROM sessions s JOIN devices d ON d.id = s.device_id "
+        "WHERE s.customer_name != '' ORDER BY s.start_at DESC, s.id DESC"
+    ).fetchall()
+    customers = {}
+    for r in rows:
+        name = (r["customer_name"] or "").strip()
+        if not name:
+            continue
+        entry = customers.get(name)
+        if entry is None:
+            entry = {
+                "name": name,
+                "phone": "",
+                "sessions": 0,
+                "cancelled": 0,
+                "total_spent": 0.0,
+                "minutes": 0.0,
+                "first_visit": r["start_at"],
+                "last_visit": r["start_at"],
+                "last_device": r["device_name"],
+            }
+            customers[name] = entry
+        if not entry["phone"] and (r["customer_phone"] or "").strip():
+            entry["phone"] = (r["customer_phone"] or "").strip()
+        if r["start_at"] is not None:
+            if entry["first_visit"] is None or r["start_at"] < entry["first_visit"]:
+                entry["first_visit"] = r["start_at"]
+            if entry["last_visit"] is None or r["start_at"] > entry["last_visit"]:
+                entry["last_visit"] = r["start_at"]
+        if r["status"] == "finished":
+            entry["sessions"] += 1
+            entry["total_spent"] += float(r["amount"] or 0)
+            used = r["minutes_used"] if r["minutes_used"] is not None else r["duration_min"]
+            entry["minutes"] += float(used or 0)
+        else:
+            entry["cancelled"] += 1
+
+    out = []
+    for entry in sorted(
+        customers.values(), key=lambda x: x["last_visit"] or 0, reverse=True
+    ):
+        if q and q not in entry["name"].lower() and q not in entry["phone"].lower():
+            continue
+        out.append(
+            {
+                "name": entry["name"],
+                "phone": entry["phone"],
+                "sessions": entry["sessions"],
+                "cancelled": entry["cancelled"],
+                "total_spent": round(entry["total_spent"], 2),
+                "minutes": round(entry["minutes"], 1),
+                "first_visit": entry["first_visit"],
+                "last_visit": entry["last_visit"],
+                "last_device": entry["last_device"],
+            }
+        )
+    return jsonify({"server_time": now, "customers": out, "count": len(out)})
+
+
+@app.get("/api/admin/backup")
+@admin_required
+def admin_backup():
+    auto_finish_expired(g.db)
+    now = time.time()
+    devices = g.db.execute(
+        "SELECT id, device_key, name, kind, created_at, last_seen FROM devices ORDER BY id"
+    ).fetchall()
+    sessions = g.db.execute("SELECT * FROM sessions ORDER BY id").fetchall()
+
+    def row_dict(row):
+        return {k: row[k] for k in row.keys()}
+
+    payload = {
+        "app": "Playtime Guard",
+        "format": 1,
+        "exported_at": now,
+        "exported_at_local": cairo_datetime_str(now),
+        "settings": settings_dict(g.db),
+        "devices": [row_dict(d) for d in devices],
+        "sessions": [row_dict(s) for s in sessions],
+    }
+    stamp = datetime.now(TZ).strftime("%Y%m%d-%H%M%S")
+    return Response(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        content_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": "attachment; filename=playtime-guard-backup-%s.json"
+            % stamp
+        },
+    )
 
 
 # ----------------------------------------------------------------------------

@@ -415,6 +415,122 @@ class PlaytimeGuardServerTest(unittest.TestCase):
         st, _ = self.admin("GET", "/api/admin/sessions?date=2026-13-99")
         self.assertEqual(st, 400)
 
+        # ---- feature checks: overview extras, search, customers, CSV, backup ----
+        o = self.overview()
+        self.assertIn("today_minutes", o["totals"])
+        self.assertGreater(o["totals"]["today_minutes"], 0)
+        recent_names = [c["name"] for c in o["recent_customers"]]
+        self.assertIn("أحمد", recent_names)
+        self.assertIn("محمود", recent_names)
+        d1 = self.device("ps4-test-0001")
+        self.assertIsNotNone(d1["last_session"])
+        self.assertIn("duration_min", d1["last_session"])
+
+        st, filtered = self.admin("GET", "/api/admin/sessions?q=" + "أحمد")
+        self.assertEqual(st, 200, filtered)
+        self.assertTrue(filtered["sessions"])
+        self.assertTrue(all(s["customer_name"] == "أحمد" for s in filtered["sessions"]))
+        st, by_dev = self.admin(
+            "GET", "/api/admin/sessions?device_id=%d" % a["id"]
+        )
+        self.assertEqual(st, 200, by_dev)
+        self.assertTrue(by_dev["sessions"])
+        self.assertTrue(all(s["device_id"] == a["id"] for s in by_dev["sessions"]))
+        st, ranged = self.admin(
+            "GET", "/api/admin/sessions?from=%s&to=%s" % (today_cairo, today_cairo)
+        )
+        self.assertEqual(st, 200, ranged)
+        self.assertGreaterEqual(len(ranged["sessions"]), len(filtered["sessions"]))
+        st, _ = self.admin("GET", "/api/admin/sessions?from=bad-date")
+        self.assertEqual(st, 400)
+        st, _ = self.admin("GET", "/api/admin/sessions?device_id=abc")
+        self.assertEqual(st, 400)
+
+        st, customers = self.admin("GET", "/api/admin/customers")
+        self.assertEqual(st, 200, customers)
+        by_name = {c["name"]: c for c in customers["customers"]}
+        self.assertIn("أحمد", by_name)
+        self.assertIn("محمود", by_name)
+        self.assertAlmostEqual(by_name["أحمد"]["total_spent"], 7.5, places=2)
+        self.assertGreaterEqual(by_name["محمود"]["sessions"], 1)
+        self.assertIn("last_visit", by_name["أحمد"])
+        st, searched = self.admin("GET", "/api/admin/customers?q=" + "محمود")
+        self.assertEqual(st, 200, searched)
+        self.assertEqual([c["name"] for c in searched["customers"]], ["محمود"])
+
+        st, stats2 = self.admin("GET", "/api/admin/stats?days=30")
+        self.assertEqual(st, 200, stats2)
+        self.assertEqual(len(stats2["peak_hours"]), 24)
+        self.assertGreater(sum(stats2["peak_hours"]), 0)
+        self.assertGreater(stats2["totals"]["minutes"], 0)
+        self.assertTrue(any(d["minutes"] > 0 for d in stats2["daily"]))
+        self.assertTrue(any(c["name"] == "محمود" for c in stats2["by_customer"]))
+
+        csv_resp = self.client.get(
+            "/api/admin/sessions.csv", headers={"Authorization": "Bearer " + self.token}
+        )
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertIn("text/csv", csv_resp.headers.get("Content-Type", ""))
+        self.assertTrue(csv_resp.data.startswith(b"\xef\xbb\xbf"))
+        csv_text = csv_resp.data.decode("utf-8-sig")
+        self.assertIn("رقم الجلسة", csv_text)
+        self.assertIn("أحمد", csv_text)
+        self.assertIn("attachment", csv_resp.headers.get("Content-Disposition", ""))
+
+        backup_resp = self.client.get(
+            "/api/admin/backup", headers={"Authorization": "Bearer " + self.token}
+        )
+        self.assertEqual(backup_resp.status_code, 200)
+        backup = json.loads(backup_resp.data.decode("utf-8"))
+        self.assertEqual(backup["app"], "Playtime Guard")
+        self.assertEqual(len(backup["devices"]), 3)
+        self.assertTrue(backup["sessions"])
+        self.assertNotIn("pin_hash", backup["settings"])
+        self.assertNotIn("agent_token", backup["devices"][0])
+        st, _ = self.call("GET", "/api/admin/backup")
+        self.assertEqual(st, 401)
+
+        # close_game device command (quick "close running game" button)
+        self.poll("ps4-test-0001", status="idle")
+        st, _ = self.admin(
+            "POST", "/api/admin/devices/%d/command" % a["id"], {"type": "close_game"}
+        )
+        self.assertEqual(st, 200)
+        p = self.poll("ps4-test-0001", status="idle")
+        close_cmd = [x for x in p["commands"] if x["type"] == "close_game"][0]
+        self.ack_ok("ps4-test-0001", close_cmd, status="idle", remaining=0, game=False)
+
+        # customer phone stored on session + aggregated in customers
+        self.poll("ps4-test-0001", status="idle")
+        st, r = self.admin(
+            "POST",
+            "/api/admin/sessions/start",
+            {
+                "device_id": a["id"],
+                "customer_name": "سارة",
+                "customer_phone": "01000000000",
+                "duration_min": 30,
+            },
+        )
+        self.assertEqual(st, 200, r)
+        self.assertEqual(r["session"]["customer_phone"], "01000000000")
+        sid_sara = r["session"]["id"]
+        p = self.poll("ps4-test-0001", status="idle")
+        self.ack_ok("ps4-test-0001", p["commands"][0], status="running", remaining=1800)
+        self.finish_session("ps4-test-0001", sid_sara, "none")
+        p = self.poll("ps4-test-0001", status="idle")
+        for cmd in p["commands"]:
+            self.poll(
+                "ps4-test-0001", status="idle",
+                acks=[cmd["id"]], results=[{"id": cmd["id"], "ok": True}],
+            )
+        st, customers = self.admin("GET", "/api/admin/customers")
+        by_name = {c["name"]: c for c in customers["customers"]}
+        self.assertEqual(by_name["سارة"]["phone"], "01000000000")
+        self.assertAlmostEqual(by_name["سارة"]["total_spent"], 6.25, places=2)
+        st, searched = self.admin("GET", "/api/admin/customers?q=01000000000")
+        self.assertEqual([c["name"] for c in searched["customers"]], ["سارة"])
+
         # change PIN: current token stays valid, old PIN rejected, new PIN works
         st, _ = self.admin("POST", "/api/admin/change-pin", {"current_pin": "0000", "new_pin": "5678"})
         self.assertEqual(st, 400)

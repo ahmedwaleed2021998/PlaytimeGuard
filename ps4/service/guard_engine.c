@@ -489,6 +489,27 @@ int guard_engine_cancel(GuardEngine *engine, const char *pin, char *err, size_t 
     return 200;
 }
 
+int guard_engine_close_game(GuardEngine *engine, char *err, size_t err_cap) {
+    if (!engine) return 400;
+    GuardGameProbe probe;
+    memset(&probe, 0, sizeof probe);
+    probe_current_game(&engine->platform, &probe);
+    if (!probe.has_game || probe.app_id <= 0) {
+        copy_str(err, err_cap, "No running game to close.");
+        return 404;
+    }
+    if (!engine->platform.kill_game) {
+        copy_str(err, err_cap, "Close game unavailable.");
+        return 501;
+    }
+    int rc = engine->platform.kill_game(engine->platform.userdata, probe.app_id);
+    if (rc < 0) {
+        copy_str(err, err_cap, "Could not close the running game.");
+        return 500;
+    }
+    return 200;
+}
+
 int guard_engine_set_defaults(GuardEngine *engine, const GuardDefaults *defaults, const char *pin,
                               int64_t now_ms, char *err, size_t err_cap) {
     if (!engine || !valid_defaults(defaults)) {
