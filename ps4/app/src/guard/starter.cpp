@@ -275,7 +275,12 @@ Result LoaderStarter::start()
         // directly first (one hop, no elfldr), then fall back to launching
         // elfldr and delivering the service over 9021.
         const std::string candidates[] = {where_.bundled_elf, where_.bundled_elfldr};
-        const Framing framings[] = {Framing::raw, Framing::goldhen};
+        // Length-prefixed FIRST: current GoldHEN reads a 4-byte little-endian
+        // size before the ELF, so a raw stream starts with 0x7f 'E' 'L' 'F'
+        // interpreted as a ~1.1 GB length -> "invalid payload format" and the
+        // BinLoader stops accepting for this boot. Raw+EOF is only a fallback
+        // for GoldHEN builds that expect the classic nc-style stream.
+        const Framing framings[] = {Framing::goldhen, Framing::raw};
         bool attempted = false;
         bool refused = false;
         bool refused_first = false;
