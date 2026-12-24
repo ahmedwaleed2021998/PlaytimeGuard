@@ -1,6 +1,7 @@
 /* Playtime Guard for PS4 - Console implementation (BigApp probe, notifications, kill, power off, rest mode).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "guard.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,9 +107,14 @@ static int check_app_active_via_sysctl(int32_t app_id, char *title_fallback, siz
 
     bool saw_proc = false;
     bool any_active = false;
-    for (char *ptr = (char *)buf; ptr < (char *)buf + buf_size;) {
+    /* Bounds-check the kernel-supplied record size before following the chain:
+     * a mismatched struct layout must not walk past the sysctl buffer. */
+    const char *end = (const char *)buf + buf_size;
+    for (char *ptr = (char *)buf; end - ptr >= (ptrdiff_t)sizeof(struct kinfo_proc);) {
         struct kinfo_proc *ki = (struct kinfo_proc *)ptr;
-        if (ki->ki_structsize <= 0) break;
+        if (ki->ki_structsize < (int)sizeof(struct kinfo_proc) ||
+            (ptrdiff_t)ki->ki_structsize > end - ptr)
+            break;
         ptr += ki->ki_structsize;
 
         GuardKernelAppInfo info;
