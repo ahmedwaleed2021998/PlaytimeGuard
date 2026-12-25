@@ -9,8 +9,8 @@ PS4_STRIP := $(PS4_PAYLOAD_SDK)/bin/orbis-strip
 SERVICE_COMMON := service/guard_engine.c service/state_io.c service/http_api.c \
                   service/sha256.c service/autoboot.c .deps/cjson/cJSON.c
 SERVICE_SOURCES := $(SERVICE_COMMON) service/main.c
-SERVICE_PS4_SOURCES := $(SERVICE_SOURCES) service/platform_ps4.c service/ps4_modules.c service/remote.c
-SERVICE_HEADERS := service/guard.h service/ps4_modules.h service/remote.h service/sha256.h .deps/cjson/cJSON.h
+SERVICE_PS4_SOURCES := $(SERVICE_SOURCES) service/platform_ps4.c service/ps4_modules.c
+SERVICE_HEADERS := service/guard.h service/ps4_modules.h service/sha256.h .deps/cjson/cJSON.h
 
 CPPFLAGS := -D_FILE_OFFSET_BITS=64 -Iservice -I.deps/cjson
 CFLAGS := -std=c11 -O2 -g -Wall -Wextra -Werror

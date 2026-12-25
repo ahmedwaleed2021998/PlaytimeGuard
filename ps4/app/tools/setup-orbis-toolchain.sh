@@ -57,16 +57,7 @@ fetch() {
 
 mkdir -p "$cache" "$gobuild/bin" "$gobuild/src"
 
-# Re-extract when the stamp is missing/stale, or when an older extraction
-# (from a cache restored before the PRX patterns existed) lacks the modules.
-extract_now=0
 if [[ ! -f $stamp_file || $(<"$stamp_file") != "$toolchain_version" ]]; then
-    extract_now=1
-fi
-if [[ ! -f $toolchain/sce_module/libc.prx && ! -f $toolchain/src/modules/libc.prx ]]; then
-    extract_now=1
-fi
-if (( extract_now )); then
     fetch "$toolchain_hash" "$toolchain_archive" "$toolchain_url" || {
         echo "OpenOrbis toolchain $toolchain_version could not be downloaded" >&2
         exit 2
@@ -74,14 +65,11 @@ if (( extract_now )); then
     rm -rf -- "$toolchain" "$cache/extract"
     mkdir -p "$cache/extract"
     # Only the pieces the build needs: link script, crt objects, static
-    # libraries, import stubs, headers, the application-local PRX modules,
-    # and the PkgTool .NET assemblies.
+    # libraries, import stubs, headers, and the PkgTool .NET assemblies.
     tar -xzf "$toolchain_archive" -C "$cache/extract" \
         --wildcards 'OpenOrbis/PS4Toolchain/link.x' \
         'OpenOrbis/PS4Toolchain/lib' \
         'OpenOrbis/PS4Toolchain/include' \
-        'OpenOrbis/PS4Toolchain/src/modules/libc.prx' \
-        'OpenOrbis/PS4Toolchain/src/modules/libSceFios2.prx' \
         'OpenOrbis/PS4Toolchain/bin/windows/PkgTool.Core.dll' \
         'OpenOrbis/PS4Toolchain/bin/windows/LibOrbisPkg.dll' \
         'OpenOrbis/PS4Toolchain/bin/windows/LibOrbisPkg.Core.dll' \
@@ -101,18 +89,6 @@ if (( extract_now )); then
         }
     done
     printf '%s\n' "$toolchain_version" >"$stamp_file"
-fi
-
-# The release tarball ships the prebuilt application-local PRX modules under
-# src/modules/; relocate them where build.sh packages them from. This runs on
-# every invocation so toolchains restored from cache are repaired too.
-if [[ ! -f $toolchain/sce_module/libc.prx ]]; then
-    if [[ -f $toolchain/src/modules/libc.prx && -f $toolchain/src/modules/libSceFios2.prx ]]; then
-        mkdir -p "$toolchain/sce_module"
-        mv "$toolchain/src/modules/libc.prx" "$toolchain/src/modules/libSceFios2.prx" \
-            "$toolchain/sce_module/"
-        rm -rf -- "$toolchain/src"
-    fi
 fi
 
 build_go_tool() {
@@ -155,14 +131,8 @@ if [[ ! -x $gobuild/bin/create-fself || ! -x $gobuild/bin/create-gp4 ||
     build_go_tool readoelf "$readoelf_commit" cmd/readoelf
 fi
 
-# The standard toolchain release already ships the target libraries, import
-# stubs and application-local PRX modules that build.sh packages; prefer it
-# directly. The source-traced runtime assembly (setup-orbis-runtime.py) only
-# runs when the release is missing those modules, since it needs pinned
-# lock/imports manifests that are not part of this repository.
-if [[ -f $toolchain/sce_module/libc.prx && -f $toolchain/sce_module/libSceFios2.prx ]]; then
-    printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$toolchain" "$toolchain/pkgtool"
-else
-    runtime=$(python3 "$root/tools/setup-orbis-runtime.py" --base-toolchain "$toolchain")
-    printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$runtime" "$toolchain/pkgtool"
-fi
+# The SDK archive's floating musl/stub revisions cannot be recovered. Assemble
+# the active target runtime from pinned sources and the byte-matched LLVM v1.2
+# release. The original SDK cache remains available as recovery evidence.
+runtime=$(python3 "$root/tools/setup-orbis-runtime.py" --base-toolchain "$toolchain")
+printf 'OO_PS4_TOOLCHAIN=%s\nPKGTOOL=%s\n' "$runtime" "$toolchain/pkgtool"

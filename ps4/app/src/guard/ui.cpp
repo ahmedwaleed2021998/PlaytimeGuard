@@ -1032,7 +1032,7 @@ void GuardApp::draw(Frame &frame) const
                           24.0f, theme_.warning);
             const std::string detail =
                 view_.starter_detail.empty()
-                    ? "Enable GoldHEN -> Settings -> BinLoader Server (9090), then press Retry. If GoldHEN rejected a payload earlier, reboot the PS4 first."
+                    ? "Enable GoldHEN -> Server Settings -> Enable PayLoader Server (9090), then press Retry."
                     : view_.starter_detail;
             draw_wrapped_body(paint, ctx_.fonts, detail, note_box.x + 22.0f, note_box.y + 78.0f,
                               note_w, 19.0f, 28.0f, theme_.text_muted, 3);
@@ -1359,7 +1359,7 @@ void GuardApp::draw(Frame &frame) const
                          (!view_.status.autorun_available ? "Not Detected"
                           : view_.status.autorun_enabled  ? "Enabled"
                                                           : "Off")
-                   : "Service offline — enable GoldHEN BinLoader Server (9090) or elfldr (9021), then press Retry (reboot the PS4 if GoldHEN rejected a payload).";
+                   : "Service offline — ensure GoldHEN PayLoader Server (9090) or elfldr (9021) is running.";
         paint.body(foot, sx, 874.0f, 19.0f, theme_.text_muted);
         if (!view_.status.last_error.empty())
             paint.body("Last error: " + view_.status.last_error, sx, 904.0f, 19.0f, theme_.danger);

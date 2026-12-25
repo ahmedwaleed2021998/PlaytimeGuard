@@ -127,7 +127,6 @@ int guard_engine_extend(GuardEngine *engine, int add_minutes, const char *pin, i
 int guard_engine_toggle_pause(GuardEngine *engine, const char *pin, int64_t now_ms, char *err,
                               size_t err_cap);
 int guard_engine_cancel(GuardEngine *engine, const char *pin, char *err, size_t err_cap);
-int guard_engine_close_game(GuardEngine *engine, char *err, size_t err_cap);
 int guard_engine_set_defaults(GuardEngine *engine, const GuardDefaults *defaults, const char *pin,
                               int64_t now_ms, char *err, size_t err_cap);
 int guard_engine_verify_pin(GuardEngine *engine, const char *pin, char *err, size_t err_cap);
