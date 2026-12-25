@@ -38,6 +38,23 @@ FILE *native_log = nullptr;
 std::size_t native_log_bytes = 0;
 constexpr std::size_t kLogLimit = 128 * 1024;
 
+// Last-resort process exit. sceSystemServiceLoadExec("exit") is refused by the
+// system in some GoldHEN/firmware combinations, which used to leave the app
+// parked forever ("app will not close"). SYS_exit (FreeBSD/PS4 numbering)
+// terminates the whole process directly; if even that errors out we fall back
+// to parking.
+[[noreturn]] void force_exit(int status)
+{
+    long number = 1; // SYS_exit
+    unsigned char failed = 0;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "+a"(number), "=qm"(failed)
+                     : "D"(static_cast<long>(status))
+                     : "rcx", "r11", "cc", "memory");
+    (void)failed;
+    park();
+}
+
 bool isolate_module_data(int handle)
 {
     OrbisKernelModuleInfo module{};
@@ -282,7 +299,7 @@ void quit()
     std::fflush(nullptr);
     const int refused = sceSystemServiceLoadExec("exit", nullptr);
     log("[HUI] quit refused rc=0x%x", static_cast<unsigned>(refused));
-    park();
+    force_exit(0);
 }
 
 void startup_failure(const char *reason)

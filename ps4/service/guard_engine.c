@@ -2,6 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "guard.h"
 #include "sha256.h"
+#ifndef PGUARD_DESKTOP
+#include "remote.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,7 +337,13 @@ void guard_engine_init(GuardEngine *engine, const GuardPlatform *platform, const
                          &engine->state.autorun_enabled);
     probe_current_game(&engine->platform, &engine->state.game);
 
-    if (engine->state.defaults.start_with_system) {
+    /* When remote.json exists the admin server owns sessions.  Do not auto-arm a
+       local timer at boot: the engine stays idle until the server sends "start". */
+    bool auto_arm_on_boot = engine->state.defaults.start_with_system;
+#ifndef PGUARD_DESKTOP
+    if (auto_arm_on_boot && guard_remote_config_exists()) auto_arm_on_boot = false;
+#endif
+    if (auto_arm_on_boot) {
         char ignored[192] = {0};
         (void)start_internal(engine, engine->state.defaults.default_minutes,
                              engine->state.defaults.default_mode,
@@ -477,6 +486,27 @@ int guard_engine_cancel(GuardEngine *engine, const char *pin, char *err, size_t 
     pthread_mutex_unlock(&engine->mutex);
 
     if (was_active) send_notification(&engine->platform, "Playtime Guard: Playtime limit cancelled.");
+    return 200;
+}
+
+int guard_engine_close_game(GuardEngine *engine, char *err, size_t err_cap) {
+    if (!engine) return 400;
+    GuardGameProbe probe;
+    memset(&probe, 0, sizeof probe);
+    probe_current_game(&engine->platform, &probe);
+    if (!probe.has_game || probe.app_id <= 0) {
+        copy_str(err, err_cap, "No running game to close.");
+        return 404;
+    }
+    if (!engine->platform.kill_game) {
+        copy_str(err, err_cap, "Close game unavailable.");
+        return 501;
+    }
+    int rc = engine->platform.kill_game(engine->platform.userdata, probe.app_id);
+    if (rc < 0) {
+        copy_str(err, err_cap, "Could not close the running game.");
+        return 500;
+    }
     return 200;
 }
 

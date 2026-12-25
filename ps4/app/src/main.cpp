@@ -65,7 +65,7 @@ int main()
     if (!sys::initialize_platform())
     {
         sys::log("[PGUARD] required system module unavailable");
-        sys::park();
+        sys::quit();
     }
 #endif
 
@@ -173,7 +173,9 @@ int main()
         if (!display.swap())
         {
             sys::log("[PGUARD] swap failed");
-            sys::park();
+            // A parked process would keep the dead app as the foreground BigApp
+            // forever: it can't be closed and the next game launch hangs. Exit.
+            sys::quit();
         }
         ++frames;
 

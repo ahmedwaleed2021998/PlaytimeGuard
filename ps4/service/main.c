@@ -15,6 +15,7 @@
 
 #ifndef PGUARD_DESKTOP
 #include "ps4_modules.h"
+#include "remote.h"
 #include <ps4/klog.h>
 #endif
 
@@ -157,6 +158,14 @@ static void *ticker_thread(void *arg) {
     return NULL;
 }
 
+#ifndef PGUARD_DESKTOP
+static void *remote_thread(void *arg) {
+    /* The optional remote thread joins the same engine and never handles loopback API requests. */
+    guard_remote_run((GuardEngine *)arg, monotonic_ms);
+    return NULL;
+}
+#endif
+
 static void detach_stdio(void) {
 #ifndef PGUARD_DESKTOP
     /* Close loader-inherited pipes so elfldr finishes its wait cleanly. */
@@ -290,10 +299,19 @@ int main(int argc, char **argv) {
 
     guard_trace("service ready v%s port=%u", PGUARD_VERSION, (unsigned)port);
 
+#ifndef PGUARD_DESKTOP
+    pthread_t rthread;
+    bool remote_started = (pthread_create(&rthread, NULL, remote_thread, &engine) == 0);
+    if (!remote_started) guard_trace("remote thread failed errno=%d", errno);
+#endif
+
     int http_rc = guard_http_serve(http_srv, &engine, monotonic_ms);
 
     atomic_store(&engine.stopping, true);
     pthread_join(ticker, NULL);
+#ifndef PGUARD_DESKTOP
+    if (remote_started) pthread_join(rthread, NULL);
+#endif
 
     guard_engine_destroy(&engine);
     if (g_log_file) fclose(g_log_file);
